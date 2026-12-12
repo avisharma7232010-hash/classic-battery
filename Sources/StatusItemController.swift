@@ -27,6 +27,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         return BatteryState.demo(args[i + 1])
     }()
 
+    /// `--demo-apps` lists a few open apps under Using Significant Energy (see README).
+    private let demoApps = CommandLine.arguments.contains("--demo-apps")
+
     private var state: BatteryState { demo ?? monitor.state }
 
     override init() {
@@ -49,10 +52,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         energy.start()
         render()
 
-        // `--open-menu`: open the menu for a few seconds after launch (for screenshots).
-        if CommandLine.arguments.contains("--open-menu") {
+        // `--open-menu [seconds]`: open the menu after launch and keep it open, 4 s by default (for screenshots).
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--open-menu") {
+            let seconds = i + 1 < args.count ? Double(args[i + 1]) ?? 4 : 4
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self?.menu.cancelTracking() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { self?.menu.cancelTracking() }
                 self?.statusItem.button?.performClick(nil)
             }
         }
@@ -101,6 +106,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         // Header: "Battery" ........ "64%"
         let header = NSMenuItem()
         header.view = MenuHeaderView(title: "Battery", value: s.hasBattery ? s.percentString : "")
+        header.isEnabled = false   // so the arrow keys skip it: it draws no highlight
         menu.addItem(header)
 
         if !s.hasBattery {
@@ -111,29 +117,25 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             if s.needsService { menu.addItem(disabled("Service Recommended")) }
         }
 
-        // Energy Mode
+        // Energy Mode: Control Center's round Low Power toggle.
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: "Energy Mode"))
-        let lowPower = NSMenuItem(title: "Low Power Mode", action: #selector(toggleLowPowerMode(_:)), keyEquivalent: "")
-        lowPower.target = self
-        lowPower.state = s.lowPowerMode ? .on : .off
-        menu.addItem(lowPower)
+        // No `state` on the item: an item that is on makes the menu indent every standard item for a
+        // checkmark, even with showsStateColumn off. The toggle shows the state, and tells VoiceOver.
+        menu.addItem(row("Low Power", .toggle(symbol: "battery.25percent", isOn: s.lowPowerMode), action: #selector(toggleLowPowerMode(_:))))
 
-        // Using Significant Energy
+        // Using Significant Energy, each app with its icon.
         menu.addItem(.separator())
-        let apps = energy.significantApps()
+        let apps = demoApps ? EnergyUsageSampler.demoEntries() : energy.significantApps()
         if apps.isEmpty {
             menu.addItem(disabled("No Apps Using Significant Energy"))
         } else {
             menu.addItem(.sectionHeader(title: "Using Significant Energy"))
             for entry in apps {
-                let item = NSMenuItem(title: entry.app.localizedName ?? entry.app.bundleURL?.deletingPathExtension().lastPathComponent ?? "App", action: #selector(activateApp(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = entry.app
-                if let icon = entry.app.icon?.copy() as? NSImage {
-                    icon.size = NSSize(width: 16, height: 16)
-                    item.image = icon
-                }
+                let app = entry.app
+                let name = app.localizedName ?? app.bundleURL?.deletingPathExtension().lastPathComponent ?? "App"
+                let item = row(name, .icon(app.icon), action: #selector(activateApp(_:)))
+                item.representedObject = app
                 menu.addItem(item)
             }
         }
@@ -183,6 +185,13 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private func action(_ title: String, _ selector: Selector, key: String = "") -> NSMenuItem {
         let item = NSMenuItem(title: title, action: selector, keyEquivalent: key)
         item.target = self
+        return item
+    }
+
+    /// An item drawn by `MenuRowView`. The title is still set, for type-select and VoiceOver.
+    private func row(_ title: String, _ leading: MenuRowView.Leading, action selector: Selector) -> NSMenuItem {
+        let item = action(title, selector)
+        item.view = MenuRowView(title: title, leading: leading)
         return item
     }
 
@@ -245,31 +254,4 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     @objc private func quit() {
         NSApp.terminate(nil)
     }
-}
-
-/// "Battery" in bold on the left, the percentage in grey on the right, like the classic menu.
-final class MenuHeaderView: NSView {
-    init(title: String, value: String) {
-        super.init(frame: NSRect(x: 0, y: 0, width: 250, height: 24))
-        let titleField = NSTextField(labelWithString: title)
-        titleField.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-        let valueField = NSTextField(labelWithString: value)
-        valueField.font = .menuFont(ofSize: 0)
-        valueField.textColor = .secondaryLabelColor
-        valueField.alignment = .right
-        for field in [titleField, valueField] {
-            field.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(field)
-        }
-        NSLayoutConstraint.activate([
-            titleField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            titleField.centerYAnchor.constraint(equalTo: centerYAnchor),
-            valueField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            valueField.centerYAnchor.constraint(equalTo: centerYAnchor),
-            valueField.leadingAnchor.constraint(greaterThanOrEqualTo: titleField.trailingAnchor, constant: 24),
-        ])
-        autoresizingMask = [.width]
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 }

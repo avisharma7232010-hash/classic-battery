@@ -66,6 +66,15 @@ final class EnergyUsageSampler {
         return Array(result.sorted { $0.cpu > $1.cpu }.prefix(limit))
     }
 
+    /// `--demo-apps`: the first few open apps, to see the list without waiting for real usage.
+    static func demoEntries(limit: Int = 3) -> [Entry] {
+        let me = getpid()
+        return NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && $0.processIdentifier != me }
+            .prefix(limit)
+            .map { Entry(app: $0, cpu: 0) }
+    }
+
     private func sample() {
         let now = Date()
         let elapsed = lastSample.map { now.timeIntervalSince($0) } ?? 0

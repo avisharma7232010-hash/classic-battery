@@ -68,15 +68,21 @@ tools; no Xcode project.
 - The icon is a template image, so macOS tints it like its other menu bar icons. Only the red or
   yellow fill is drawn in colour, as a layer on top.
 
-The menu follows Control Center's battery menu and uses its wording:
+The menu follows Control Center's battery menu in macOS 27, in its wording and its look:
 - **Battery** header with the percentage
 - **Power Source**
 - the charging line: time until full, **Fully Charged**, **Charging On Hold** or **Battery Is Not
   Charging**
 - **Service Recommended**, when macOS reports it
-- **Energy Mode › Low Power Mode**
-- **Using Significant Energy**
+- **Energy Mode**, with Control Center's round **Low Power** toggle: grey when off, yellow when on
+- **Using Significant Energy**, each app with its icon
 - **Battery Settings…**
+
+The toggle and the app rows are views that Classic Battery draws itself (`Sources/MenuViews.swift`):
+an icon set on an ordinary menu item doesn't show up in this menu on macOS 27. Their measurements
+come from Control Center: a 26 pt circle holding the `battery.25percent` symbol, the title 8 pt to its
+right, 16 pt app icons in the same column, and the menu's own highlight (accent colour, inset 5 pt,
+continuous corners of 7 pt).
 
 App options sit in a **Classic Battery** submenu: Show Percentage, Open at Login, Quit.
 
@@ -101,7 +107,15 @@ open "build/Classic Battery.app" --args --demo low:12
 Kinds: `battery`, `charging`, `plugged`, `low`, `lowpower`, `failed`, `none`. Join them with `+` and
 add a percentage after `:`, for example `lowpower+charging:35` or `plugged:100`.
 
-To check the menu, `--open-menu` opens it for a few seconds after launch.
+To check the menu, `--open-menu` opens it for a few seconds after launch; add a number of seconds to
+keep it open longer. `--demo-apps` lists a few open apps under **Using Significant Energy**. Use
+`open -n` if Classic Battery is already running, or macOS brings up the running copy instead:
+
+```bash
+open -n "build/Classic Battery.app" --args --demo lowpower:50 --demo-apps --open-menu 30
+```
+
+To draw every state of the icon into one image:
 
 ```bash
 "build/Classic Battery.app/Contents/MacOS/ClassicBattery" --render-preview ~/Desktop
@@ -115,6 +129,7 @@ That writes `preview.png`, which shows every state on a light and a dark menu ba
 - `Sources/BatteryMonitor.swift`: reads IOKit power sources, the low-battery warning and Low Power
   Mode; also holds the `--demo` states
 - `Sources/StatusItemController.swift`: the menu bar item and its menu
+- `Sources/MenuViews.swift`: the menu's header, round Low Power toggle and app rows
 - `Sources/LowPowerMode.swift`: the Low Power Mode switch and its one-time permission
 - `Sources/EnergyUsageSampler.swift`: the "Using Significant Energy" estimate
 - `Sources/PreviewRenderer.swift`: `--render-preview`
