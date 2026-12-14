@@ -1,18 +1,143 @@
 import AppKit
 import Darwin
 
-/// Approximates the battery menu's "Using Significant Energy" list.
+/// The battery menu's "Using Significant Energy" list.
 ///
-/// macOS's own list comes from private power-logging data. This samples each process's CPU time
-/// every 15 s, attributes helpers to the app that owns them, and reports apps that averaged
-/// at least 15 % of a CPU core over the last two minutes.
+/// Control Center gets its list from `systemstats_get_top_coalitions` in libsystemstats: the top 5
+/// apps by Energy Impact (the measure in Activity Monitor's Energy tab, with helpers counted
+/// toward their app) over the last 120 s, keeping those that averaged at least 500 a second.
+/// This asks for the same list with the same numbers, so the two menus agree.
+///
+/// The function is private, so it's looked up at run time. If a later macOS removes it, this falls
+/// back to an estimate: apps that averaged at least 15 % of a CPU core over the last two minutes.
 @MainActor
 final class EnergyUsageSampler {
     struct Entry {
-        let app: NSRunningApplication
-        let cpu: Double
+        let name: String
+        let icon: NSImage
+        /// Nil when the app has quit since: macOS still lists it for the rest of the window.
+        let app: NSRunningApplication?
     }
 
+    /// One app in systemstats' answer: its bundle ID, and the app responsible for it if different.
+    private struct Coalition: Equatable {
+        let bundleID: String
+        let responsibleBundleID: String
+        let displayName: String
+    }
+
+    // Control Center's arguments.
+    private static let reportSeconds = 120
+    private static let maxApps: Int32 = 5
+    private static let minimumImpactPerSecond = 500.0
+
+    private typealias TopCoalitionsFn = @convention(c) (UInt64, Int32, Double) -> Unmanaged<NSDictionary>?
+    private static let topCoalitions: TopCoalitionsFn? = {
+        guard let lib = dlopen("/usr/lib/libsystemstats.dylib", RTLD_NOW),
+              let sym = dlsym(lib, "systemstats_get_top_coalitions") else { return nil }
+        return unsafeBitCast(sym, to: TopCoalitionsFn.self)
+    }()
+
+    private let queue = DispatchQueue(label: "ClassicBattery.energy", qos: .utility)
+    private var coalitions: [Coalition] = []
+    private var querying = false
+    private var timer: Timer?
+    private let fallback = CPUSampler()
+
+    func start() {
+        guard Self.topCoalitions != nil else {
+            fallback.start()
+            return
+        }
+        refresh()
+        // Keeps the list fresh for when the menu opens; `refresh` is called again then.
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        timer.tolerance = 10
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    /// Runs on the main thread when the list changes, so an open menu can update.
+    var onChange: (() -> Void)?
+
+    /// Asks systemstats again. The call takes ~50 ms, so it runs off the main thread.
+    func refresh() {
+        guard let fn = Self.topCoalitions, !querying else { return }
+        querying = true
+        let seconds = Self.reportSeconds, count = Self.maxApps
+        let minimumImpact = Double(seconds) * Self.minimumImpactPerSecond   // 60,000 over the 120 s
+        queue.async {
+            let list = autoreleasepool {
+                Self.parse(fn(UInt64(seconds), count, minimumImpact)?.takeUnretainedValue())
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.querying = false
+                    guard list != self.coalitions else { return }
+                    self.coalitions = list
+                    self.onChange?()
+                }
+            }
+        }
+    }
+
+    /// Apps over the threshold, heaviest first.
+    func significantApps() -> [Entry] {
+        guard Self.topCoalitions != nil else { return fallback.significantApps(limit: Int(Self.maxApps)) }
+        return coalitions.compactMap { c in
+            // Like Control Center, skip what isn't an app (WindowServer, daemons).
+            for id in [c.bundleID, c.responsibleBundleID] where !id.isEmpty {
+                if let entry = Self.entry(bundleID: id, displayName: c.displayName) { return entry }
+            }
+            return nil
+        }
+    }
+
+    /// `--demo-apps`: the first few open apps, to see the list without waiting for real usage.
+    static func demoEntries(limit: Int = 3) -> [Entry] {
+        let me = getpid()
+        return NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular && $0.processIdentifier != me }
+            .prefix(limit)
+            .map { entry(for: $0) }
+    }
+
+    fileprivate static func entry(for app: NSRunningApplication) -> Entry {
+        let name = app.localizedName ?? app.bundleURL?.deletingPathExtension().lastPathComponent ?? "App"
+        return Entry(name: name, icon: app.icon ?? NSImage(), app: app)
+    }
+
+    private static func entry(bundleID: String, displayName: String) -> Entry? {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        if let app = running.first(where: { $0.activationPolicy == .regular }) ?? running.first, app.bundleURL?.pathExtension == "app" {
+            let entry = entry(for: app)
+            return displayName.isEmpty ? entry : Entry(name: displayName, icon: entry.icon, app: app)
+        }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
+        let bundle = Bundle(url: url)   // `object(forInfoDictionaryKey:)` gives the localized name
+        let bundleName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") ?? bundle?.object(forInfoDictionaryKey: "CFBundleName")) as? String
+        let name = displayName.isEmpty ? bundleName ?? url.deletingPathExtension().lastPathComponent : displayName
+        return Entry(name: name, icon: NSWorkspace.shared.icon(forFile: url.path), app: nil)
+    }
+
+    nonisolated private static func parse(_ dict: NSDictionary?) -> [Coalition] {
+        guard let ids = dict?["bundle_identifiers"] as? [String] else { return [] }
+        let responsible = dict?["responsible_bundle_identifiers"] as? [String] ?? []
+        let names = dict?["display_names"] as? [String] ?? []
+        return ids.indices.map { i in
+            Coalition(bundleID: ids[i],
+                      responsibleBundleID: i < responsible.count ? responsible[i] : "",
+                      displayName: i < names.count ? names[i] : "")
+        }
+    }
+}
+
+/// The fallback estimate: samples each process's CPU time every 15 s, attributes helpers to the
+/// app that owns them, and reports apps that averaged at least 15 % of a CPU core over 2 minutes.
+@MainActor
+private final class CPUSampler {
     private struct Process {
         var startTime: UInt64
         var cpuTicks: UInt64
@@ -50,29 +175,19 @@ final class EnergyUsageSampler {
         self.timer = timer
     }
 
-    /// Apps over the threshold, heaviest first.
-    func significantApps(limit: Int = 6) -> [Entry] {
+    func significantApps(limit: Int) -> [EnergyUsageSampler.Entry] {
         guard !samples.isEmpty else { return [] }
         var total: [String: Double] = [:]
         for s in samples { for (key, value) in s.usage { total[key, default: 0] += value } }
         let n = Double(samples.count)
         let me = getpid()
-        var result: [Entry] = []
+        var result: [(app: NSRunningApplication, cpu: Double)] = []
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && app.processIdentifier != me {
             guard let key = app.bundleURL?.lastPathComponent, let sum = total[key] else { continue }
             let average = sum / n
-            if average >= threshold { result.append(Entry(app: app, cpu: average)) }
+            if average >= threshold { result.append((app, average)) }
         }
-        return Array(result.sorted { $0.cpu > $1.cpu }.prefix(limit))
-    }
-
-    /// `--demo-apps`: the first few open apps, to see the list without waiting for real usage.
-    static func demoEntries(limit: Int = 3) -> [Entry] {
-        let me = getpid()
-        return NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular && $0.processIdentifier != me }
-            .prefix(limit)
-            .map { Entry(app: $0, cpu: 0) }
+        return result.sorted { $0.cpu > $1.cpu }.prefix(limit).map { EnergyUsageSampler.entry(for: $0.app) }
     }
 
     private func sample() {

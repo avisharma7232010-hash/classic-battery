@@ -93,8 +93,10 @@ App options sit in a **Classic Battery** submenu: Show Percentage, Open at Login
   (`/etc/sudoers.d/classic-battery`). The rule lets your account run only that command without a
   password, so you enter your password once. **Classic Battery › Remove Low Power Mode Permission…**
   takes it away again. Choose **Just This Time** instead if you'd rather be asked every time.
-- **Using Significant Energy** is an estimate. macOS doesn't share its own list, so this lists apps
-  that averaged at least 15% of a CPU core over the last 2 minutes.
+- **Using Significant Energy** asks macOS for the same list Control Center shows: the top 5 apps by
+  Energy Impact (as in Activity Monitor's Energy tab) over the last 2 minutes, averaging at least
+  500. It uses a private system function; if a future macOS removes it, Classic Battery falls back
+  to an estimate (apps that averaged at least 15% of a CPU core over the last 2 minutes).
 
 ## Previewing states
 
@@ -131,7 +133,7 @@ That writes `preview.png`, which shows every state on a light and a dark menu ba
 - `Sources/StatusItemController.swift`: the menu bar item and its menu
 - `Sources/MenuViews.swift`: the menu's header, round Low Power toggle and app rows
 - `Sources/LowPowerMode.swift`: the Low Power Mode switch and its one-time permission
-- `Sources/EnergyUsageSampler.swift`: the "Using Significant Energy" estimate
+- `Sources/EnergyUsageSampler.swift`: the "Using Significant Energy" list
 - `Sources/PreviewRenderer.swift`: `--render-preview`
 - `build.sh`: build, sign ad hoc, optionally install
 - `docs/live-menu-bar.png`: the icon in a real macOS 27 menu bar (low battery, Low Power Mode, charging,

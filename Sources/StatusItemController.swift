@@ -19,6 +19,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let overlay = FillOverlayView()
     private let menu = NSMenu()
     private var glyph = GlyphState()
+    private var menuIsOpen = false
 
     /// `--demo <state>` shows a made-up battery state instead of the real one (see README).
     private let demo: BatteryState? = {
@@ -49,6 +50,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
         monitor.onChange = { [weak self] _ in self?.render() }
         monitor.start()
+        energy.onChange = { [weak self] in
+            guard let self, self.menuIsOpen else { return }
+            self.rebuildMenu()
+        }
         energy.start()
         render()
 
@@ -99,6 +104,15 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         rebuildMenu()
     }
 
+    func menuWillOpen(_ menu: NSMenu) {
+        menuIsOpen = true
+        energy.refresh()   // like Control Center, ask again on open; the rows update if it changed
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        menuIsOpen = false
+    }
+
     private func rebuildMenu() {
         let s = state
         menu.removeAllItems()
@@ -132,10 +146,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         } else {
             menu.addItem(.sectionHeader(title: "Using Significant Energy"))
             for entry in apps {
-                let app = entry.app
-                let name = app.localizedName ?? app.bundleURL?.deletingPathExtension().lastPathComponent ?? "App"
-                let item = row(name, .icon(app.icon), action: #selector(activateApp(_:)))
-                item.representedObject = app
+                let item = row(entry.name, .icon(entry.icon), action: #selector(activateApp(_:)))
+                item.representedObject = entry.app
                 menu.addItem(item)
             }
         }
